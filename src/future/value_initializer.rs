@@ -1,4 +1,4 @@
-use async_lock::{RwLock, RwLockWriteGuard};
+use tokio::sync::{RwLock, RwLockWriteGuard};
 use futures_util::FutureExt;
 use std::{
     any::{Any, TypeId},

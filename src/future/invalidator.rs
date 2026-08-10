@@ -8,7 +8,7 @@ use crate::{
     PredicateError,
 };
 
-use async_lock::{Mutex, MutexGuard};
+use tokio::sync::{Mutex, MutexGuard};
 use std::{
     hash::{BuildHasher, Hash},
     sync::{

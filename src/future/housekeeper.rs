@@ -18,7 +18,7 @@ use std::{
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 
-use async_lock::Mutex;
+use tokio::sync::Mutex;
 use futures_util::future::{BoxFuture, Shared};
 
 use super::base_cache::Inner;
@@ -136,7 +136,7 @@ impl Housekeeper {
         V: Clone + Send + Sync + 'static,
         S: BuildHasher + Clone + Send + Sync + 'static,
     {
-        if let Some(mut current_task) = self.current_task.try_lock() {
+        if let Ok(mut current_task) = self.current_task.try_lock() {
             self.do_run_pending_tasks(Arc::clone(cache), &mut current_task)
                 .await;
         } else {

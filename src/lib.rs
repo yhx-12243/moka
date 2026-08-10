@@ -3,6 +3,7 @@
 // Temporary disable this lint as the MSRV (1.51) require an older lint name:
 // #![deny(rustdoc::broken_intra_doc_links)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![feature(mpmc_channel)]
 
 //! Moka is a fast, concurrent cache library for Rust. Moka is inspired by the
 //! [Caffeine][caffeine-git] library for Java.

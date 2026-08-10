@@ -35,9 +35,8 @@ use crate::{
 #[cfg(feature = "unstable-debug-counters")]
 use common::concurrent::debug_counters::CacheDebugStats;
 
-use async_lock::{Mutex, MutexGuard, RwLock};
-use crossbeam_channel::{Receiver, Sender, TrySendError};
-use crossbeam_utils::atomic::AtomicCell;
+use tokio::sync::{Mutex, MutexGuard, RwLock};
+use std::sync::mpmc::{Receiver, Sender, TrySendError};
 use equivalent::Equivalent;
 use futures_util::future::BoxFuture;
 use smallvec::SmallVec;
@@ -46,7 +45,7 @@ use std::{
     collections::hash_map::RandomState,
     hash::{BuildHasher, Hash},
     sync::{
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
         Arc,
     },
     time::{Duration, Instant as StdInstant},
@@ -180,9 +179,9 @@ where
         let is_eviction_listener_enabled = eviction_listener.is_some();
         let fast_now = clock.fast_now();
 
-        let (r_snd, r_rcv) = crossbeam_channel::bounded(r_size);
-        let (w_snd, w_rcv) = crossbeam_channel::bounded(w_size);
-        let (i_snd, i_rcv) = crossbeam_channel::unbounded();
+        let (r_snd, r_rcv) = std::sync::mpmc::sync_channel(r_size);
+        let (w_snd, w_rcv) = std::sync::mpmc::sync_channel(w_size);
+        let (i_snd, i_rcv) = std::sync::mpmc::channel();
 
         let inner = Arc::new(Inner::new(
             name,
@@ -1002,8 +1001,8 @@ type CacheStore<K, V, S> = crate::cht::SegmentedHashMap<Arc<K>, MiniArc<ValueEnt
 pub(crate) struct Inner<K: ?Sized, V, S> {
     name: Option<String>,
     max_capacity: Option<u64>,
-    entry_count: AtomicCell<u64>,
-    weighted_size: AtomicCell<u64>,
+    entry_count: AtomicU64,
+    weighted_size: AtomicU64,
     pub(crate) cache: CacheStore<K, V, S>,
     build_hasher: S,
     deques: Mutex<Deques<K>>,
@@ -1054,12 +1053,12 @@ impl<K: ?Sized, V, S> Inner<K, V, S> {
 
     #[inline]
     fn entry_count(&self) -> u64 {
-        self.entry_count.load()
+        self.entry_count.load(Ordering::Acquire)
     }
 
     #[inline]
     fn weighted_size(&self) -> u64 {
-        self.weighted_size.load()
+        self.weighted_size.load(Ordering::Acquire)
     }
 
     #[inline]
@@ -1196,8 +1195,8 @@ where
         Self {
             name,
             max_capacity,
-            entry_count: AtomicCell::default(),
-            weighted_size: AtomicCell::default(),
+            entry_count: AtomicU64::default(),
+            weighted_size: AtomicU64::default(),
             cache,
             build_hasher,
             deques: Mutex::default(),
@@ -1332,8 +1331,8 @@ where
         };
         let mut should_process_logs = true;
         let mut calls = 0u32;
-        let current_ec = self.entry_count.load();
-        let current_ws = self.weighted_size.load();
+        let current_ec = self.entry_count.load(Ordering::Acquire);
+        let current_ws = self.weighted_size.load(Ordering::Acquire);
         let mut eviction_state =
             EvictionState::new(current_ec, current_ws, self.removal_notifier.as_ref());
 
@@ -1451,11 +1450,11 @@ where
             }
         }
 
-        debug_assert_eq!(self.entry_count.load(), current_ec);
-        debug_assert_eq!(self.weighted_size.load(), current_ws);
-        self.entry_count.store(eviction_state.counters.entry_count);
+        debug_assert_eq!(self.entry_count.load(Ordering::Acquire), current_ec);
+        debug_assert_eq!(self.weighted_size.load(Ordering::Acquire), current_ws);
+        self.entry_count.store(eviction_state.counters.entry_count, Ordering::Release);
         self.weighted_size
-            .store(eviction_state.counters.weighted_size);
+            .store(eviction_state.counters.weighted_size, Ordering::Release);
 
         crossbeam_epoch::pin().flush();
 

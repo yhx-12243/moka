@@ -3,7 +3,7 @@
 //!
 //! To use this module, enable a crate feature called "future".
 
-use crossbeam_channel::Sender;
+use std::sync::mpmc::Sender;
 use futures_util::future::{BoxFuture, Shared};
 use std::{future::Future, hash::Hash, sync::Arc};
 
