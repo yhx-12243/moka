@@ -17,7 +17,7 @@ use crate::{
 use std::{
     collections::hash_map::RandomState,
     fmt,
-    hash::{BuildHasher, Hash, Hasher},
+    hash::{BuildHasher, Hash},
     sync::Arc,
 };
 
@@ -798,9 +798,7 @@ where
     where
         Q: Equivalent<K> + Hash + ?Sized,
     {
-        let mut hasher = self.build_hasher.build_hasher();
-        key.hash(&mut hasher);
-        hasher.finish()
+        self.build_hasher.hash_one(key)
     }
 
     #[inline]
@@ -1894,7 +1892,7 @@ mod tests {
     // Ignored by default. This test becomes unstable when run in parallel with
     // other tests.
     #[test]
-    #[ignore]
+    #[cfg_attr(not(run_flaky_tests), ignore)]
     fn drop_value_immediately_after_eviction() {
         use crate::common::test_utils::{Counters, Value};
 

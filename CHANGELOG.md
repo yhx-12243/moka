@@ -1,17 +1,208 @@
 # Moka Cache &mdash; Change Log
 
+> [!NOTE]
+> If you have any questions about Moka's APIs or internal design, you can ask the
+> AI chatbot at DeepWiki in a natural language:
+> <https://deepwiki.com/moka-rs/moka>
+>
+> Of course, you can also refer to the [documentation][moka-docs], or ask the human
+> maintainers questions on the [Moka GitHub repository][gh-repo], but asking the
+> chatbot is often faster and more convenient.
+
+## Version 0.12.16
+
+### Fixed
+
+- Fixed a bug where cache eviction could stall permanently when the cache was
+  configured with the **non-default** LRU eviction policy (`EvictionPolicy::lru()`)
+  by a race between insert and remove operations on the same key
+  ([#592][gh-pull-0592] by [@kim-jhyeon][gh-kim-jhyeon], reported in
+  [#590][gh-issue-0590]):
+    - This bug was introduced in v0.12.0 and affected `sync::Cache`,
+      `sync::SegmentedCache` and `future::Cache`.
+    - A race between applying a write recording for an entry and concurrently
+      removing that entry from the internal concurrent hash table could leave an
+      orphaned node at the front of the LRU queue. Once present, no entry was ever
+      evicted again and the cache grew unboundedly past `max_capacity`.
+    - The same race also affected the default TinyLFU eviction policy, but with
+      a milder symptom: each occurrence permanently leaked one phantom entry
+      slot, causing `entry_count` and `weighted_size` to over-report and the
+      usable capacity to shrink by one entry per occurrence. Fixed by the same
+      change.
+
+### Changed
+
+- Worked around a ThreadSanitizer false positive ([#602][gh-pull-0602]):
+    - Replaced the standalone `fence(Acquire)` in the internal `MiniArc`'s drop
+      path with an `Acquire` load of the reference count, so that downstream
+      projects can now run ThreadSanitizer on code using Moka without hitting
+      this false positive.
+    - `std::sync::Arc` has a similar workaround.
+- Raised the minimum version of the `crossbeam-epoch` crate from `v0.9.18` to
+  `v0.9.20` to avoid the following advisory ([#603][gh-pull-0603]):
+    - [RUSTSEC-2026-0204] crossbeam-epoch: invalid pointer dereference in
+      `fmt::Pointer` for `Atomic` and `Shared`
+    - Moka is _not_ affected by this advisory because it never formats these
+      pointer types. However, raising the minimum version prevents downstream
+      lockfiles from resolving to an affected `crossbeam-epoch` version via
+      Moka.
+
+## Version 0.12.15
+
+### Fixed
+
+- Fixed a bug where re-inserting an expired entry could cause it to lose its
+  expiration time and remain in the cache indefinitely when using a custom `Expiry`
+  policy with per-entry expiration. ([#582][gh-pull-0582] by [@jiangzhe][gh-jiangzhe],
+  [#581][gh-pull-0581] by [@atrocities][gh-atrocities], reported in
+  [#575][gh-issue-0575]):
+    - This occurred when an entry that had expired but not yet been evicted was
+      re-inserted, and `expire_after_update` returned `None`. This primarily
+      affected users who only override `expire_after_create`, since the default
+      `expire_after_update` returns `duration_until_expiry`, which is `None` for
+      expired entries.
+    - This bug was introduced by the changes in v0.12.13 ([#549][gh-pull-0549] and
+      [#564][gh-pull-0564]).
+    - **Subtle behavior change**:
+        - Before this fix, re-inserting an expired entry was treated as an update,
+          so `Expiry::expire_after_update` was called.
+        - After this fix, re-inserting an expired entry is treated as a creation,
+          so `Expiry::expire_after_create` is called instead.
+        - This may change the expiration time of re-inserted entries, depending on
+          your `Expiry` trait implementation.
+- Fixed flaky tests `cht::segment::tests::drop_many_values` and
+  `drop_many_values_concurrent` that were failing on high-core-count machines
+  ([#586][gh-pull-0586]):
+    - These tests were using a CPU-dependent segment count, causing inconsistent
+      bucket array shrinking behavior of the internal segmented hash map across
+      different machines.
+    - Changed these tests to use a fixed segment count (4) for consistent results.
+
+### Changed
+
+- Disabled flaky GC-dependent tests by default using `run_flaky_tests` cfg
+  ([#584][gh-pull-0584]):
+    - These tests rely on epoch-based garbage collection (`crossbeam-epoch`) timing
+      that is not guaranteed, causing intermittent failures.
+    - Fixed [#539][gh-issue-0539] and [#580][gh-issue-0580].
+    - To run these tests, set `RUSTFLAGS='--cfg run_flaky_tests'`.
+
+## Version 0.12.14
+
+### Fixed
+
+- Fixed a race condition in the `and_compute_with` method in the `future::Cache`.
+  ([#574][gh-pull-0574] by [@Squadrick][gh-Squadrick]):
+    - When multiple calls are made concurrently for the same key, the `f` closure may
+      read a stale value, causing the first update to be lost when it is overwritten
+      by a later one.
+
+### Changed
+
+- Use `dep:` keyword in the crate features. ([#577][gh-pull-0577] by
+  [@alexanderkjall][gh-alexanderkjall]).
+
+## Version 0.12.13
+
+### Fixed
+
+- Fixed/mitigated use-after-free issues in the hierarchical timer wheels when `Expiry`
+  returns `None` (Issue [#565][gh-issue-0565], reported by
+  [@sharksforarms][gh-sharksforarms]).
+    - Fixed a bug that caused freed timer nodes to remain in the timer wheels in
+      some edge cases ([#566][gh-pull-0566] by [@powergee][gh-powergee]).
+    - The mitigation added to v0.12.12 was enhanced by atomically reading the
+      expiration state to prevent rare race conditions that could cause use-after-free
+      issues ([#570][gh-pull-0570]).
+- Fixed `Expiry::expire_after_update` not clearing expiration time for expired entries
+  (`future::Cache`: [#549][gh-pull-0549], by [@singulared][gh-singulared],
+  `sync::Cache`: [#564][gh-pull-0564]).
+
+
+## Version 0.12.12
+
+Bumped the minimum supported Rust version (MSRV) to 1.71.1, released on August 3,
+2023 ([#555][gh-pull-0555]).
+
+### Fixed
+
+- Mitigated use-after-free issues in the hierarchical timer wheels when `Expiry`
+  returns `None` ([#548][gh-pull-0548], by [@awarus][gh-awarus]).
+- Fixed a subtle undefined behavior in the internal `deque::move_to_back` method
+  (found by Miri) ([#553][gh-pull-0553]).
+
+### Added
+
+- `impl Expiry` for some types ([#519][gh-pull-0519], by [@koushiro][gh-koushiro]).
+
+### Removed
+
+- Removed several unneeded files from the published package ([#541][gh-pull-0541],
+  by [@weiznich][gh-weiznich]).
+- Removed the `once_cell` crate from the dependencies ([#520][gh-pull-0520], by
+  [@Expyron][gh-Expyron]).
+- Removed the `rustc_version` crate from the dev-dependencies ([#554][gh-pull-0554]).
+
+
 ## Version 0.12.11
+
+### Breaking Changes
+
+- After releasing v0.12.11, we found that supporting `Equivalent` trait was an
+  unintended breaking change.
+    - If you get a compilation error something like following, please update your
+      code to reborrow the key like `&*key`.
+        - ```console
+          error[E0277]: the trait bound `T: Borrow<Arc<T>>` is not satisfied
+          ...
+          = note: required for `Arc<T>` to implement `Equivalent<T>`
+          ```
+    - See [this PR comment][gh-pull-0492-breaking-change] for more details.
+
+[gh-pull-0492-breaking-change]: https://github.com/moka-rs/moka/pull/492/#issuecomment-3621308432
 
 ### Added
 
 - Support `Equivalent` trait for the key type `K` of the caches.
   ([#492][gh-pull-0492])
+- Added the `jittered_expiry_policy` example ([#489][gh-pull-0489]).
+
+### Changed
+
+- Adjusted license expression: some code is Apache-2.0 only ([#529][gh-pull-0529], by
+  [@musicinmybrain][gh-musicinmybrain]).
+    - The license expression in `Cargo.toml` was changed from
+      `MIT OR Apache-2.0` to `(MIT OR Apache-2.0) AND Apache-2.0`.
+    - See the [license section](README.md#license) of the README for details.
+- Upgrading a crate in the dependencies:
+    - Raised the minimum version of `crossbeam-channel` crate from `v0.5.5` to
+      `v0.5.15` to avoid the following issue ([#514][gh-pull-0514],
+      by [karankurbur][gh-karankurbur]).
+        - [RUSTSEC-2025-0024] crossbeam-channel: double free on Drop
+- Moving a crate from the dependencies to the dev-dependencies:
+    - Switched `loom` crate to a dev-dependency
+      ([#509][gh-pull-0509], by [thomaseizinger][gh-thomaseizinger]).
+- Updating a crate in the dev-dependencies:
+    - Upgraded `reqwest` crate in the dev-dependencies from `v0.11` to `v0.12`
+      ([#531][gh-pull-0531], by [musicinmybrain][gh-musicinmybrain]).
 
 ### Removed
 
-- Removed unmaintained `paste` crate from the dev-dependencies ([#504][gh-pull-0504]).
-    - [RUSTSEC-2024-0436](https://rustsec.org/advisories/RUSTSEC-2024-0436.html)
-      paste - no longer maintained
+- Removing a crate from the dependencies:
+    - Removed `thiserror` crate by manually implementing `std::error::Error` for
+      `moka::PredicateError` ([#512][gh-pull-0512], by [@brownjohnf][gh-brownjohnf]).
+- Removing crates from the dev-dependencies:
+    - Removed unmaintained `paste` crate from the dev-dependencies ([#504][gh-pull-0504]).
+        - [RUSTSEC-2024-0436] paste - no longer maintained
+    - Removed discontinued `async-std` crate from the dev-dependencies ([#534][gh-pull-0534]).
+        - [RUSTSEC-2025-0052] async-std has been discontinued
+- Removed clippy ignore `non_send_fields_in_send_ty` that no longer applies
+  ([#505][gh-pull-0505], by [@qti3e][gh-qti3e]).
+
+### Fixed
+
+- Remove redundant word in source code comment ([#532][gh-pull-0532],
+  by [@quantpoet][gh-quantpoet]).
 
 
 ## Version 0.12.10
@@ -917,6 +1108,9 @@ The minimum supported Rust version (MSRV) is now 1.51.0 (Mar 25, 2021).
 
 <!-- Links -->
 
+[moka-docs]: https://docs.rs/moka/
+[gh-repo]: https://github.com/moka-rs/moka/
+
 [caffeine-git]: https://github.com/ben-manes/caffeine
 [mini-moka-crate]: https://crates.io/crates/mini-moka
 [quanta-crate]: https://crates.io/crates/quanta
@@ -927,27 +1121,54 @@ The minimum supported Rust version (MSRV) is now 1.51.0 (Mar 25, 2021).
 [ghsa-qc84-gqf4-9926]: https://github.com/advisories/GHSA-qc84-gqf4-9926
 [gh-rust-issue-62958]: https://github.com/rust-lang/rust/issues/62958
 
+[RUSTSEC-2026-0204]: https://rustsec.org/advisories/RUSTSEC-2026-0204.html
+[RUSTSEC-2025-0052]: https://rustsec.org/advisories/RUSTSEC-2025-0052.html
+[RUSTSEC-2025-0024]: https://rustsec.org/advisories/RUSTSEC-2025-0024.html
+[RUSTSEC-2024-0436]: https://rustsec.org/advisories/RUSTSEC-2024-0436.html
 [RUSTSEC-2020-0168]: https://rustsec.org/advisories/RUSTSEC-2020-0168.html
 
 [gh-06chaynes]: https://github.com/06chaynes
+[gh-alexanderkjall]: https://github.com/alexanderkjall
 [gh-arcstur]: https://github.com/arcstur
 [gh-aspect]: https://github.com/aspect
+[gh-atrocities]: https://github.com/atrocities
+[gh-awarus]: https://github.com/awarus
 [gh-barkanido]: https://github.com/barkanido
+[gh-brownjohnf]: https://github.com/brownjohnf
 [gh-ClSlaid]: https://github.com/ClSlaid
 [gh-eaufavor]: https://github.com/eaufavor
+[gh-Expyron]: https://github.com/Expyron
 [gh-JoJoDeveloping]: https://github.com/JoJoDeveloping
+[gh-jiangzhe]: https://github.com/jiangzhe
+[gh-karankurbur]: https://github.com/karankurbur
+[gh-kim-jhyeon]: https://github.com/kim-jhyeon
+[gh-koushiro]: https://github.com/koushiro
 [gh-LMJW]: https://github.com/LMJW
 [gh-messense]: https://github.com/messense
 [gh-Milo123459]: https://github.com/Milo123459
+[gh-musicinmybrain]: https://github.com/musicinmybrain
 [gh-nyurik]: https://github.com/nyurik
 [gh-paolobarbolini]: https://github.com/paolobarbolini
 [gh-peter-scholtens]: https://github.com/peter-scholtens
+[gh-powergee]: https://github.com/powergee
+[gh-qti3e]: https://github.com/qti3e
+[gh-quantpoet]: https://github.com/quantpoet
 [gh-saethlin]: https://github.com/saethlin
+[gh-sharksforarms]: https://github.com/sharksforarms
+[gh-singulared]: https://github.com/singulared
+[gh-Squadrick]: https://github.com/Squadrick
 [gh-Swatinem]: https://github.com/Swatinem
+[gh-thomaseizinger]: https://github.com/thomaseizinger
 [gh-tinou98]: https://github.com/tinou98
+[gh-weiznich]: https://github.com/weiznich
 [gh-xuehaonan27]: https://github.com/xuehaonan27
 [gh-zonyitoo]: https://github.com/zonyitoo
 
+[gh-issue-0590]: https://github.com/moka-rs/moka/issues/590/
+[gh-issue-0580]: https://github.com/moka-rs/moka/issues/580/
+[gh-issue-0575]: https://github.com/moka-rs/moka/issues/575/
+[gh-issue-0565]: https://github.com/moka-rs/moka/issues/565/
+[gh-issue-0539]: https://github.com/moka-rs/moka/issues/539/
 [gh-issue-0472]: https://github.com/moka-rs/moka/issues/472/
 [gh-issue-0464]: https://github.com/moka-rs/moka/issues/464/
 [gh-issue-0412]: https://github.com/moka-rs/moka/issues/412/
@@ -973,8 +1194,38 @@ The minimum supported Rust version (MSRV) is now 1.51.0 (Mar 25, 2021).
 [gh-issue-0034]: https://github.com/moka-rs/moka/issues/34/
 [gh-issue-0031]: https://github.com/moka-rs/moka/issues/31/
 
+[gh-pull-0603]: https://github.com/moka-rs/moka/pull/603/
+[gh-pull-0602]: https://github.com/moka-rs/moka/pull/602/
+[gh-pull-0592]: https://github.com/moka-rs/moka/pull/592/
+[gh-pull-0586]: https://github.com/moka-rs/moka/pull/586/
+[gh-pull-0584]: https://github.com/moka-rs/moka/pull/584/
+[gh-pull-0582]: https://github.com/moka-rs/moka/pull/582/
+[gh-pull-0581]: https://github.com/moka-rs/moka/pull/581/
+[gh-pull-0577]: https://github.com/moka-rs/moka/pull/577/
+[gh-pull-0574]: https://github.com/moka-rs/moka/pull/574/
+[gh-pull-0570]: https://github.com/moka-rs/moka/pull/570/
+[gh-pull-0566]: https://github.com/moka-rs/moka/pull/566/
+[gh-pull-0564]: https://github.com/moka-rs/moka/pull/564/
+[gh-pull-0555]: https://github.com/moka-rs/moka/pull/555/
+[gh-pull-0554]: https://github.com/moka-rs/moka/pull/554/
+[gh-pull-0553]: https://github.com/moka-rs/moka/pull/553/
+[gh-pull-0549]: https://github.com/moka-rs/moka/pull/549/
+[gh-pull-0548]: https://github.com/moka-rs/moka/pull/548/
+[gh-pull-0541]: https://github.com/moka-rs/moka/pull/541/
+[gh-pull-0534]: https://github.com/moka-rs/moka/pull/534/
+[gh-pull-0532]: https://github.com/moka-rs/moka/pull/532/
+[gh-pull-0531]: https://github.com/moka-rs/moka/pull/531/
+[gh-pull-0529]: https://github.com/moka-rs/moka/pull/529/
+[gh-pull-0520]: https://github.com/moka-rs/moka/pull/520/
+[gh-pull-0519]: https://github.com/moka-rs/moka/pull/519/
+[gh-pull-0514]: https://github.com/moka-rs/moka/pull/514/
+[gh-pull-0512]: https://github.com/moka-rs/moka/pull/512/
+[gh-pull-0509]: https://github.com/moka-rs/moka/pull/509/
+[gh-pull-0505]: https://github.com/moka-rs/moka/pull/505/
 [gh-pull-0504]: https://github.com/moka-rs/moka/pull/504/
+[gh-pull-0503]: https://github.com/moka-rs/moka/pull/503/
 [gh-pull-0492]: https://github.com/moka-rs/moka/pull/492/
+[gh-pull-0489]: https://github.com/moka-rs/moka/pull/489/
 [gh-pull-0482]: https://github.com/moka-rs/moka/pull/482/
 [gh-pull-0481]: https://github.com/moka-rs/moka/pull/481/
 [gh-pull-0480]: https://github.com/moka-rs/moka/pull/480/
